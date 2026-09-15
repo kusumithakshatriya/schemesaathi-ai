@@ -586,6 +586,24 @@ function AIExplanation({ answer }) {
             );
           }
 
+          if (block.type === "rule") {
+            return (
+              <div className="ai-bullet" key={index}>
+                <CheckCircle2 size={15} />
+
+                <span>
+                  <strong>{block.rule}</strong>
+
+                  {block.explanation
+                    ? ` — ${block.explanation}`
+                    : block.required
+                    ? ` — ${block.required}`
+                    : ""}
+                </span>
+              </div>
+            );
+          }
+
           if (block.type === "number") {
             return (
               <div className="ai-number-item" key={index}>
@@ -669,86 +687,71 @@ function cleanAIAnswer(answer) {
 
   let text = String(answer);
 
-  /* Remove escaped formatting */
+  /* Decode escaped characters */
   text = text
     .replace(/\\r\\n/g, "\n")
     .replace(/\\n/g, "\n")
     .replace(/\\t/g, " ")
-    .replace(/\\"/g, '"');
+    .replace(/\\"/g, '"')
+    .replace(/\\'/g, "'");
 
   /* Remove Markdown formatting */
-  text = text.replace(/\*\*/g, "");
-  text = text.replace(/__/g, "");
-  text = text.replace(/```(?:json|text|markdown)?/gi, "");
-  text = text.replace(/`/g, "");
+  text = text
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
+    .replace(/```(?:json|text|markdown)?/gi, "")
+    .replace(/```/g, "")
+    .replace(/`/g, "");
 
-  /* Remove duplicated URLs occasionally produced by AI */
+  /* Remove duplicated URLs */
   text = text.replace(
-    /(https?:\/\/[^\s)]+)\/(https?:\/\/[^\s)]+)/gi,
+    /(https?:\/\/[^\s]+)\/(https?:\/\/[^\s]+)/gi,
     "$2"
   );
 
-  /*
-    Create real line breaks when the AI returns the entire
-    response as one long paragraph.
-  */
-
+  /* Add line breaks before numbered items */
   text = text.replace(
-    /\s+(?=\d+\.\s)/g,
+    /\s+(?=\d+\.\s+)/g,
     "\n"
   );
 
-  text = text.replace(
-    /\s+(?=Backend result\s*:)/gi,
-    "\n"
-  );
+  /* Add line breaks before common headings */
+  const headings = [
+  "Backend result",
+  "Why the criteria are met",
+  "Why you qualify",
+  "What the scheme provides",
+  "Scheme benefits",
+  "Potential benefit",
+  "Documents you will need",
+  "Documents you may need",
+  "Documents you would need",
+  "How to apply",
+  "Official source",
+  "Official information",
+  "What to do next",
+  "Next steps",
+  "Missing information needed",
+  "Information still needed",
+  "Summary for you",
+];
 
-  text = text.replace(
-    /\s+(?=Why the criteria are met(?:\s*\(matched rules\))?\s*:)/gi,
-    "\n"
-  );
+  headings.forEach((heading) => {
+    const escaped = heading.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      "\\$&"
+    );
 
-  text = text.replace(
-    /\s+(?=Why you qualify\s*:)/gi,
-    "\n"
-  );
+    text = text.replace(
+      new RegExp(
+        `\\s+(?=${escaped}\\s*:?)`,
+        "gi"
+      ),
+      "\n"
+    );
+  });
 
-  text = text.replace(
-    /\s+(?=What the scheme provides\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=Potential benefit(?:\s*\(if you become eligible\))?\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=Documents you will need(?: to submit)?\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=How to apply(?:\s*\(once complete\))?\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=Official source(?: for more information)?\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=What to do next\s*:)/gi,
-    "\n"
-  );
-
-  text = text.replace(
-    /\s+(?=Missing information needed\s*:)/gi,
-    "\n"
-  );
-
-  /* Create breaks before bullets */
+  /* Add line breaks before bullets */
   text = text.replace(
     /\s+(?=[-•]\s+)/g,
     "\n"
@@ -765,53 +768,213 @@ function cleanAIAnswer(answer) {
 
   const blocks = [];
 
-  rawLines.forEach((line) => {
-    let clean = line.trim();
+  for (let i = 0; i < rawLines.length; i++) {
+    let clean = rawLines[i].trim();
 
     /* Remove wrapping quotes */
     clean = clean.replace(/^["']+|["']+$/g, "");
 
-    /* Remove remaining markdown artifacts */
-    clean = clean.replace(/\*\*/g, "");
-    clean = clean.replace(/\\+/g, "");
+    /* Remove Markdown heading markers */
+    clean = clean.replace(/^#{1,6}\s*/, "");
+
+    /* Remove remaining Markdown artifacts */
+    clean = clean
+      .replace(/\*\*/g, "")
+      .replace(/__/g, "")
+      .replace(/`/g, "");
 
     if (!clean) {
-      return;
+      continue;
     }
 
-    /* Scheme title */
+
+    /* =====================================================
+       MARKDOWN TABLE
+       ===================================================== */
+
+    if (
+      clean.startsWith("|") &&
+      clean.endsWith("|")
+    ) {
+      const cells = clean
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim());
+
+      /* Ignore separator row */
+      const isSeparator = cells.every((cell) =>
+        /^:?-{2,}:?$/.test(cell)
+      );
+
+      if (isSeparator) {
+        continue;
+      }
+
+      /* Detect table header */
+      const lowerCells = cells.map((cell) =>
+        cell.toLowerCase()
+      );
+
+      const isHeader =
+        lowerCells.some((cell) =>
+          cell.includes("rule")
+        ) &&
+        lowerCells.some((cell) =>
+          cell.includes("required")
+        );
+
+      if (isHeader) {
+        continue;
+      }
+
+      /*
+        Expected structure:
+
+        Rule
+        What the rule required
+        What the backend saw
+        Explanation
+      */
+
+      if (cells.length >= 2) {
+        const rule =
+          cells[0] || "Requirement";
+
+        const required =
+          cells[1] || "";
+
+        const explanation =
+          cells[3] ||
+          cells[2] ||
+          "";
+
+        blocks.push({
+          type: "rule",
+          rule: formatAIText(rule),
+          required: formatAIText(required),
+          explanation: formatAIText(
+            explanation
+          ),
+        });
+
+        continue;
+      }
+    }
+
+
+    /* =====================================================
+       SCHEME TITLE
+       ===================================================== */
+
     if (
       /^\d+\.\s/.test(clean) &&
       /(?:yojana|scheme|pension)/i.test(clean)
     ) {
       blocks.push({
         type: "heading",
-        text: clean.replace(/^\d+\.\s*/, ""),
+        text: clean.replace(
+          /^\d+\.\s*/,
+          ""
+        ),
       });
-      return;
+
+      continue;
     }
 
-    /* Backend eligibility result */
+
+    /* =====================================================
+       BACKEND ELIGIBILITY RESULT
+       ===================================================== */
+
     const statusMatch = clean.match(
       /^Backend result\s*:\s*(.*)$/i
     );
 
     if (statusMatch) {
+      let status = statusMatch[1]
+        .replace(/\*/g, "")
+        .replace(/["']/g, "")
+        .trim();
+
+      if (/eligible/i.test(status)) {
+        status = "Eligible";
+      } else if (
+        /incomplete|more information/i.test(status)
+      ) {
+        status = "More information needed";
+      } else if (
+        /not.?eligible/i.test(status)
+      ) {
+        status = "Not eligible";
+      }
+
       blocks.push({
         type: "status",
-        text: formatAIText(statusMatch[1]),
+        text: status,
       });
-      return;
+
+      continue;
     }
 
-    /* Section headings */
+
+    /* =====================================================
+       STANDALONE STATUS
+       ===================================================== */
+
+    if (
+      /^\*?(eligible)\*?/i.test(clean) &&
+      clean.length < 80
+    ) {
+      blocks.push({
+        type: "status",
+        text: "Eligible",
+      });
+
+      continue;
+    }
+
+    if (
+      /^\*?(incomplete|more information needed)\*?/i.test(
+        clean
+      ) &&
+      clean.length < 100
+    ) {
+      blocks.push({
+        type: "status",
+        text: "More information needed",
+      });
+
+      continue;
+    }
+
+    if (
+      /^\*?(not eligible)\*?/i.test(clean) &&
+      clean.length < 80
+    ) {
+      blocks.push({
+        type: "status",
+        text: "Not eligible",
+      });
+
+      continue;
+    }
+
+
+    /* =====================================================
+       SECTION HEADINGS
+       ===================================================== */
+
     const headingMatch = clean.match(
-      /^(Why the criteria are met(?:\s*\(matched rules\))?|Why you qualify|What the scheme provides|Potential benefit(?:\s*\(if you become eligible\))?|Documents you will need(?: to submit)?|How to apply(?:\s*\(once complete\))?|Official source(?: for more information)?|What to do next|Missing information needed)\s*:?\s*(.*)$/i
-    );
+  /^(Why the criteria are met(?:\s*\(matched rules\))?|Why you qualify|What the scheme provides|Scheme benefits(?:\s*\([^)]*\))?|Potential benefit(?:\s*\([^)]*\))?|Documents you will need(?: to submit)?|Documents you may need|Documents you would need(?:\s*\([^)]*\))?|How to apply(?:\s*\([^)]*\))?|Official source(?: for more information)?|Official information|What to do next|Next steps|Missing information needed|Information still needed|Summary for you)\s*:?\s*(.*)$/i
+);
 
     if (headingMatch) {
-      const heading = normalizeHeading(headingMatch[1]);
-      const remaining = headingMatch[2]?.trim();
+      const heading = normalizeHeading(
+        headingMatch[1]
+      );
+
+      const remaining =
+        headingMatch[2]?.trim();
 
       blocks.push({
         type: "subheading",
@@ -819,44 +982,66 @@ function cleanAIAnswer(answer) {
       });
 
       if (remaining) {
-        if (
-          /^(what the scheme provides|potential benefit)/i.test(
-            heading
-          )
-        ) {
-          blocks.push({
-            type: "benefit",
-            text: formatAIText(remaining),
-          });
-        } else {
-          blocks.push({
-            type: "paragraph",
-            text: formatAIText(remaining),
-          });
-        }
-      }
+  const cleanedRemaining = formatAIText(remaining);
 
-      return;
+  /*
+    Ignore parenthetical qualifiers such as:
+    "(if you later qualify)"
+    "(once eligibility is confirmed)"
+    "(subject to verification)"
+    These are context labels, not actual content.
+  */
+  const isOnlyQualifier =
+    /^\([^)]*\)$/i.test(cleanedRemaining);
+
+  if (!isOnlyQualifier) {
+    if (
+      /^(what the scheme provides|potential benefit)/i.test(
+        heading
+      )
+    ) {
+      blocks.push({
+        type: "benefit",
+        text: cleanedRemaining,
+      });
+    } else {
+      blocks.push({
+        type: "paragraph",
+        text: cleanedRemaining,
+      });
+    }
+  }
+}
+
+      continue;
     }
 
-    /* Numbered list item */
+
+    /* =====================================================
+       NUMBERED LIST
+       ===================================================== */
+
     const numberedMatch = clean.match(
-      /^(\d+)[.)]\s+(.*)$/
+      /^(\d+)\.\s+(.*)$/
     );
 
     if (numberedMatch) {
-      const itemText = formatAIText(numberedMatch[2]);
-
       blocks.push({
         type: "number",
         number: numberedMatch[1],
-        text: itemText,
+        text: formatAIText(
+          numberedMatch[2]
+        ),
       });
 
-      return;
+      continue;
     }
 
-    /* Bullet */
+
+    /* =====================================================
+       BULLET
+       ===================================================== */
+
     const bulletMatch = clean.match(
       /^[-•]\s+(.*)$/
     );
@@ -864,20 +1049,27 @@ function cleanAIAnswer(answer) {
     if (bulletMatch) {
       blocks.push({
         type: "bullet",
-        text: formatAIText(bulletMatch[1]),
+        text: formatAIText(
+          bulletMatch[1]
+        ),
       });
 
-      return;
+      continue;
     }
 
-    /* Standalone URL */
+
+    /* =====================================================
+       STANDALONE URL
+       ===================================================== */
+
     const urlMatch = clean.match(
       /(https?:\/\/[^\s)]+)/i
     );
 
     if (
       urlMatch &&
-      clean.length <= urlMatch[0].length + 90
+      clean.length <=
+        urlMatch[0].length + 90
     ) {
       blocks.push({
         type: "link",
@@ -885,14 +1077,19 @@ function cleanAIAnswer(answer) {
           clean
             .replace(urlMatch[0], "")
             .replace(/[:\-]+$/, "")
-            .trim() || "Open official source",
+            .trim() ||
+          "Open official information",
         url: urlMatch[0],
       });
 
-      return;
+      continue;
     }
 
-    /* Benefit content */
+
+    /* =====================================================
+       BENEFIT
+       ===================================================== */
+
     if (
       /^(₹|\bbenefit\b|\bmonthly pension\b|\bamount\b|\bfinancial support\b)/i.test(
         clean
@@ -903,10 +1100,14 @@ function cleanAIAnswer(answer) {
         text: formatAIText(clean),
       });
 
-      return;
+      continue;
     }
 
-    /* Documents */
+
+    /* =====================================================
+       DOCUMENT
+       ===================================================== */
+
     if (
       /^(age proof|aadhaar|certificate|affidavit|photograph|relevant documents|bank account|land records)/i.test(
         clean
@@ -917,15 +1118,19 @@ function cleanAIAnswer(answer) {
         text: formatAIText(clean),
       });
 
-      return;
+      continue;
     }
 
-    /* Normal paragraph */
+
+    /* =====================================================
+       NORMAL PARAGRAPH
+       ===================================================== */
+
     blocks.push({
       type: "paragraph",
       text: formatAIText(clean),
     });
-  });
+  }
 
   return blocks;
 }
@@ -938,40 +1143,67 @@ function cleanAIAnswer(answer) {
 function normalizeHeading(text) {
   const value = text.trim();
 
-  if (/^why the criteria are met/i.test(value)) {
+  if (
+    /^why the criteria are met/i.test(value)
+  ) {
     return "Why you qualify";
   }
 
-  if (/^why you qualify/i.test(value)) {
+  if (
+    /^why you qualify/i.test(value)
+  ) {
     return "Why you qualify";
   }
 
-  if (/^what the scheme provides/i.test(value)) {
-    return "What the scheme provides";
-  }
+ if (
+  /^(what the scheme provides|scheme benefits)/i.test(value)
+) {
+  return "What the scheme provides";
+}
 
-  if (/^potential benefit/i.test(value)) {
+
+  if (
+    /^potential benefit/i.test(value)
+  ) {
     return "Potential benefit";
   }
 
-  if (/^documents you will need/i.test(value)) {
+  if (
+    /^documents you will need/i.test(value)
+  ) {
     return "Documents you may need";
   }
 
-  if (/^how to apply/i.test(value)) {
+  if (
+    /^how to apply/i.test(value)
+  ) {
     return "How to apply";
   }
 
-  if (/^official source/i.test(value)) {
+  if (
+    /^official source/i.test(value) ||
+    /^official information/i.test(value)
+  ) {
     return "Official information";
   }
 
-  if (/^what to do next/i.test(value)) {
+  if (
+    /^what to do next/i.test(value)
+  ) {
     return "What to do next";
   }
 
-  if (/^missing information needed/i.test(value)) {
+  if (
+    /^missing information needed/i.test(value) ||
+    /^information still needed/i.test(value)
+  ) {
     return "Information still needed";
+  }
+
+  if (
+    /^summary for you/i.test(value)
+  ) {
+    return "Summary for you";
   }
 
   return value;
@@ -981,7 +1213,10 @@ function normalizeHeading(text) {
 function formatAIText(text) {
   return String(text)
     .replace(/\s+/g, " ")
-    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(
+      /\s+([,.!?;:])/g,
+      "$1"
+    )
     .trim();
 }
 
@@ -990,12 +1225,17 @@ function formatAIText(text) {
    SCHEME CARD
    ========================================================= */
 
-function SchemeCard({ scheme, onViewGuidance }) {
+function SchemeCard({
+  scheme,
+  onViewGuidance,
+}) {
   const isEligible =
-    scheme.eligibility_status === "eligible";
+    scheme.eligibility_status ===
+    "eligible";
 
   const isIncomplete =
-    scheme.eligibility_status === "incomplete";
+    scheme.eligibility_status ===
+    "incomplete";
 
   return (
     <article className="scheme-card">
@@ -1016,7 +1256,9 @@ function SchemeCard({ scheme, onViewGuidance }) {
 
         <span
           className={`eligibility-badge ${
-            isEligible ? "eligible" : "incomplete"
+            isEligible
+              ? "eligible"
+              : "incomplete"
           }`}
         >
           {isEligible
@@ -1039,12 +1281,16 @@ function SchemeCard({ scheme, onViewGuidance }) {
           <span>Eligibility match</span>
 
           <strong>
-            {Math.round((scheme.score || 0) * 100)}%
+            {Math.round(
+              (scheme.score || 0) * 100
+            )}
+            %
           </strong>
         </div>
       )}
 
-      {scheme.matched_rule_details?.length > 0 && (
+      {scheme.matched_rule_details?.length >
+        0 && (
         <div className="details-block">
           <h5>
             <CheckCircle2 size={16} />
@@ -1054,7 +1300,10 @@ function SchemeCard({ scheme, onViewGuidance }) {
           {scheme.matched_rule_details
             .slice(0, 4)
             .map((item, index) => (
-              <div className="detail-row" key={index}>
+              <div
+                className="detail-row"
+                key={index}
+              >
                 <CheckCircle2 size={15} />
 
                 <span>
@@ -1069,7 +1318,8 @@ function SchemeCard({ scheme, onViewGuidance }) {
         </div>
       )}
 
-      {scheme.missing_fields?.length > 0 && (
+      {scheme.missing_fields?.length >
+        0 && (
         <div className="details-block missing">
           <h5>
             <AlertCircle size={16} />
@@ -1077,11 +1327,13 @@ function SchemeCard({ scheme, onViewGuidance }) {
           </h5>
 
           <div className="missing-list">
-            {scheme.missing_fields.map((field) => (
-              <span key={field}>
-                {formatFieldName(field)}
-              </span>
-            ))}
+            {scheme.missing_fields.map(
+              (field) => (
+                <span key={field}>
+                  {formatFieldName(field)}
+                </span>
+              )
+            )}
           </div>
         </div>
       )}
@@ -1090,32 +1342,60 @@ function SchemeCard({ scheme, onViewGuidance }) {
         <div className="benefit-box">
           <strong>Benefits</strong>
 
-          {typeof scheme.benefits === "string" ? (
-            <p>{scheme.benefits}</p>
+          {typeof scheme.benefits ===
+          "string" ? (
+            <p>
+              {scheme.benefits}
+            </p>
           ) : (
             <div className="benefit-content">
-              {scheme.benefits?.description && (
-                <p>{scheme.benefits.description}</p>
-              )}
-
-              {scheme.benefits?.monthly_pension && (
+              {scheme.benefits
+                ?.description && (
                 <p>
-                  <strong>Monthly pension:</strong>{" "}
-                  ₹{scheme.benefits.monthly_pension}
+                  {
+                    scheme.benefits
+                      .description
+                  }
                 </p>
               )}
 
-              {scheme.benefits?.amount && (
+              {scheme.benefits
+                ?.monthly_pension && (
                 <p>
-                  <strong>Amount:</strong>{" "}
-                  ₹{scheme.benefits.amount}
+                  <strong>
+                    Monthly pension:
+                  </strong>{" "}
+                  ₹
+                  {
+                    scheme.benefits
+                      .monthly_pension
+                  }
                 </p>
               )}
 
-              {scheme.benefits?.frequency && (
+              {scheme.benefits
+                ?.amount && (
                 <p>
-                  <strong>Frequency:</strong>{" "}
-                  {scheme.benefits.frequency}
+                  <strong>
+                    Amount:
+                  </strong>{" "}
+                  ₹
+                  {
+                    scheme.benefits.amount
+                  }
+                </p>
+              )}
+
+              {scheme.benefits
+                ?.frequency && (
+                <p>
+                  <strong>
+                    Frequency:
+                  </strong>{" "}
+                  {
+                    scheme.benefits
+                      .frequency
+                  }
                 </p>
               )}
             </div>
@@ -1127,7 +1407,9 @@ function SchemeCard({ scheme, onViewGuidance }) {
         <button
           className="guidance-btn"
           onClick={() =>
-            onViewGuidance(scheme.scheme_id)
+            onViewGuidance(
+              scheme.scheme_id
+            )
           }
         >
           <FileText size={15} />
@@ -1214,10 +1496,16 @@ function formatFieldName(field) {
    HOW IT WORKS
    ========================================================= */
 
-function Step({ number, title, text }) {
+function Step({
+  number,
+  title,
+  text,
+}) {
   return (
     <div className="step">
-      <div className="step-number">{number}</div>
+      <div className="step-number">
+        {number}
+      </div>
 
       <div>
         <h4>{title}</h4>
@@ -1226,5 +1514,4 @@ function Step({ number, title, text }) {
     </div>
   );
 }
-
 export default App;
